@@ -115,6 +115,8 @@ This runs in CI and owns a separate X server and i3 socket. It tests floating
 placement, unchanged approval, Unicode, multiline correction, reverted edits,
 empty approval, Escape, closing the dialog, shutdown, long text, focus restoration
 closed destinations, and clipboard preservation through the production review and insertion backend.
+A clipboard advertising an empty PNG or invalid UTF-8 must not block insertion
+and must be left without an owner afterwards.
 An editor stalled for 900 ms verifies that restoration waits for text delivery.
 Successive approvals and cancellations reuse one Rust worker thread in a process
 whose PATH has no executables, to verify GTK reuse and independence from Python.

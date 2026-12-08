@@ -28,6 +28,23 @@ enum Content {
     Files(Vec<PathBuf>),
 }
 
+/// Invalid data for an advertised format, such as the empty PNG left by a cancelled
+/// `maim -s | xclip`, cannot be pasted by any application. Preserving it is impossible,
+/// so it must not prevent dictation; other read errors still abort.
+fn readable<T>(
+    advertised: bool,
+    read: impl FnOnce() -> Result<T, arboard::Error>,
+) -> Result<Option<T>> {
+    if !advertised {
+        return Ok(None);
+    }
+    match read() {
+        Ok(value) => Ok(Some(value)),
+        Err(arboard::Error::ConversionFailure) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 struct Selection {
     kind: LinuxClipboardKind,
     atom: Atom,
@@ -111,23 +128,28 @@ impl X11TextOutput {
         ] {
             has_text |= supports(name)?;
         }
+        let clipboard = &mut self.clipboard;
         let content = if owner == NONE {
             Content::Empty
-        } else if has_files {
-            Content::Files(self.clipboard.get().clipboard(kind).file_list()?)
-        } else if has_html {
+        } else if let Some(files) =
+            readable(has_files, || clipboard.get().clipboard(kind).file_list())?
+        {
+            Content::Files(files)
+        } else if let Some(html) = readable(has_html, || clipboard.get().clipboard(kind).html())? {
             Content::Html(
-                self.clipboard.get().clipboard(kind).html()?,
-                if has_text {
-                    Some(self.clipboard.get().clipboard(kind).text()?)
-                } else {
-                    None
-                },
+                html,
+                readable(has_text, || clipboard.get().clipboard(kind).text())?,
             )
-        } else if has_image {
-            Content::Image(self.clipboard.get().clipboard(kind).image()?)
-        } else if has_text {
-            Content::Text(self.clipboard.get().clipboard(kind).text()?)
+        } else if let Some(image) = readable(has_image, || clipboard.get().clipboard(kind).image())?
+        {
+            Content::Image(image)
+        } else if let Some(text) = readable(has_text, || clipboard.get().clipboard(kind).text())? {
+            Content::Text(text)
+        } else if has_files || has_html || has_image || has_text {
+            eprintln!(
+                "Clipboard unreadable: selection={kind:?}; every advertised format held invalid data, so it will be left empty"
+            );
+            Content::Empty
         } else {
             bail!("Clipboard contains an unsupported format; leaving it unchanged");
         };

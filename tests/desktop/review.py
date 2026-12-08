@@ -87,7 +87,7 @@ def main():
             spawn([sys.executable, __file__, "--clipboard-observer", str(root)], stdout=logs)
             wait_for((root / "observer.ready").exists)
             helper = None
-            for case in ["unchanged", "background-readers", "slow-with-background-readers", "after-background-readers", "delayed-paste", "multiline", "reverted", "button", "keypad", "copy", "copy-cancel", "cancel", "close", "shutdown", "empty", "long", "destination-closed"]:
+            for case in ["unchanged", "background-readers", "slow-with-background-readers", "after-background-readers", "delayed-paste", "multiline", "reverted", "button", "keypad", "copy", "copy-cancel", "cancel", "close", "shutdown", "empty", "long", "invalid-image", "invalid-text", "destination-closed"]:
                 (root / "observer.enabled").unlink(missing_ok=True)
                 focus(destination)
                 delay = data.with_suffix(".delay")
@@ -99,6 +99,11 @@ def main():
                 wait_for(lambda: json.loads(data.read_text())["text"] == "")
                 for name in ("clipboard", "primary"):
                     set_selection(name, ("original " + name).encode())
+                if case == "invalid-image":
+                    # A cancelled `maim -s | xclip -t image/png` leaves an owner serving an empty PNG.
+                    set_selection("clipboard", b"", "image/png")
+                elif case == "invalid-text":
+                    set_selection("clipboard", b"\xff\xfe broken", "UTF8_STRING")
                 if case in ("background-readers", "slow-with-background-readers"):
                     (root / "observer.reads").unlink(missing_ok=True)
                     (root / "observer.enabled").touch()
@@ -171,6 +176,10 @@ def main():
                 wait_for(lambda: json.loads(data.read_text())["text"] == expected)
                 assert json.loads(data.read_text())["enters"] == 0, "Enter leaked into destination"
                 for name in ("clipboard", "primary"):
+                    if case in ("invalid-image", "invalid-text") and name == "clipboard":
+                        # Unreadable content cannot be preserved, and no unresponsive owner may remain.
+                        assert selection(name, "TARGETS") == b"", case
+                        continue
                     expected_selection = original if case in ("copy", "copy-cancel") and name == "clipboard" else "original " + name
                     assert selection(name) == expected_selection.encode(), (case, name)
                 wait_for(lambda: subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^ttser — popraw transkrypcję$"], capture_output=True).returncode != 0)

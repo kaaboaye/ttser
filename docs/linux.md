@@ -149,6 +149,13 @@ clipboard contents. A background clipboard reader can close its temporary
 window after reading; ttser removes those abandoned transfers so they cannot
 block a completed paste.
 
+`Clipboard unreadable` means the clipboard owner advertised text, HTML, an image
+or files but delivered invalid data, for example the empty PNG that
+`maim -s | xclip -t image/png` leaves behind when the selection is cancelled.
+No application can paste such content, so ttser inserts the dictation anyway and
+leaves that selection empty afterwards. Valid content in a format ttser cannot
+restore still prevents insertion, leaving the clipboard unchanged.
+
 Use `systemctl --user stop ttser.service` to stop dictation. To disable startup
 at future logins too, remove the dictation `exec` line from the i3 configuration.
 
