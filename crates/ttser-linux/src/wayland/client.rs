@@ -2,14 +2,14 @@
 use anyhow::{Context, Result, ensure};
 use rustix::{
     event::{PollFd, PollFlags, poll},
-    fs::{MemfdFlags, Timespec, memfd_create},
+    fs::{MemfdFlags, OFlags, Timespec, fcntl_getfl, fcntl_setfl, memfd_create},
     io::retry_on_intr,
 };
 use std::{
     collections::HashMap,
     fs::File,
     io::{self, Read, Write},
-    os::fd::AsFd,
+    os::fd::{AsFd, OwnedFd},
     sync::{Arc, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -476,7 +476,7 @@ impl Dispatch<ExtDataControlSourceV1, Content> for State {
                         .iter()
                         .find(|(format, _)| *format == mime_type)
                         .map_or(&[][..], |(_, data)| data);
-                    File::from(fd).write_all(data)
+                    deliver(fd, data)
                 }));
             }
             Event::Cancelled => {
@@ -490,9 +490,31 @@ impl Dispatch<ExtDataControlSourceV1, Content> for State {
     }
 }
 
+/// Xwayland's clipboard bridge passes a non-blocking pipe, which fills up after 64 KiB.
+/// Writing blocks instead, so that a slow reader still gets everything.
+fn deliver(fd: OwnedFd, data: &[u8]) -> io::Result<()> {
+    fcntl_setfl(&fd, fcntl_getfl(&fd)? - OFlags::NONBLOCK)?;
+    File::from(fd).write_all(data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delivers_more_than_a_pipe_holds_through_a_non_blocking_pipe() {
+        let (mut reader, writer) = io::pipe().unwrap();
+        let writer = OwnedFd::from(writer);
+        fcntl_setfl(&writer, fcntl_getfl(&writer).unwrap() | OFlags::NONBLOCK).unwrap();
+        let data = "Żółw 🐢 ".repeat(12000).into_bytes();
+        let sent = data.clone();
+        let delivery = thread::spawn(move || deliver(writer, &sent));
+        thread::sleep(Duration::from_millis(100));
+        let mut received = Vec::new();
+        reader.read_to_end(&mut received).unwrap();
+        delivery.join().unwrap().unwrap();
+        assert_eq!(received, data);
+    }
 
     #[test]
     fn only_terminals_are_treated_as_terminals() {

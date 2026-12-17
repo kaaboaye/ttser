@@ -227,7 +227,7 @@ def check_field(desktop, backend, primary):
         if case in ("image", "empty-clipboard", "x11-clipboard", "background-reader", "delayed"):
             original += "\nkolejny wiersz"
         elif case == "long":
-            original = "Żółw 🐢 " * 4000
+            original = "Żółw 🐢 " * 12000
         review = desktop.backend()
         dialog = review.open(original)
         assert (dialog["window_rect"]["width"], dialog["window_rect"]["height"]) == (620, 240), dialog["window_rect"]

@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -14,21 +15,36 @@ from ri3 import DIALOG, KEYS, Desktop, Field, focus, open_review, ri3_msg, start
 PORTAL = "/usr/lib/xdg-desktop-portal"
 
 
-def start_portal(desktop, root, source, binary):
-    """xdg-desktop-portal with nothing but ri3's backend, and ttser installed as docs/linux.md says."""
+def install_portal(root, source, binary):
+    """xdg-desktop-portal with nothing but ri3's backend, started by D-Bus on demand like the
+    user's, and ttser installed as docs/linux.md says."""
     portals, config = root / "portals", root / "config/xdg-desktop-portal"
-    applications = root / "data/applications"
-    for directory in (portals, config, applications):
+    applications, services = root / "data/applications", root / "services"
+    for directory in (portals, config, applications, services):
         directory.mkdir(parents=True, exist_ok=True)
     shutil.copy(source / "contrib/ri3.portal", portals)
     shutil.copy(source / "contrib/ri3-portals.conf", config)
     desktop_file = (REPO / f"contrib/{DIALOG}.desktop").read_text()
     (applications / f"{DIALOG}.desktop").write_text(desktop_file.replace("Exec=ttser", f"Exec={binary}"))
     # Like a user service, the portal does not see ~/.local/bin.
-    env = {**os.environ, "XDG_DESKTOP_PORTAL_DIR": str(portals), "PATH": "/usr/local/bin:/usr/bin"}
-    process = desktop.spawn([PORTAL, "-r"], env=env)
-    command("gdbus", "wait", "--session", "--timeout", "10", "org.freedesktop.portal.Desktop")
-    return process
+    env = {name: os.environ[name] for name in (
+        "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CURRENT_DESKTOP", "WAYLAND_DISPLAY")}
+    env.update(XDG_DESKTOP_PORTAL_DIR=str(portals), PATH="/usr/local/bin:/usr/bin")
+    assignments = " ".join(f"{name}={value}" for name, value in env.items())
+    (services / "org.freedesktop.portal.Desktop.service").write_text(
+        f"[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/usr/bin/env {assignments} {PORTAL}\n")
+    command("gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus",
+            "--method", "org.freedesktop.DBus.ReloadConfig")
+
+
+def portal_pid():
+    """The portal D-Bus started, if it runs."""
+    result = subprocess.run(
+        ["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus",
+         "--method", "org.freedesktop.DBus.GetConnectionUnixProcessID", "org.freedesktop.portal.Desktop"],
+        capture_output=True, text=True, timeout=5,
+    )
+    return int(result.stdout.strip("()\n, ").split()[-1]) if result.returncode == 0 else None
 
 
 def main():
@@ -48,14 +64,22 @@ def main():
         log = (root / "processes.log").open("w")
         daemon_log = root / "daemon.log"
         bus_address = f"unix:path={root}/bus"
-        bus = subprocess.Popen(["dbus-daemon", "--session", f"--address={bus_address}", "--nofork", "--nopidfile"],
-                               env={**os.environ, "XDG_RUNTIME_DIR": str(root)}, stdout=log, stderr=log)
+        # Only the test's own services: nothing installed on the host (gvfs, darkman, …) may start in here.
+        bus_config = root / "bus.conf"
+        bus_config.write_text(f"""<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>{bus_address}</listen><auth>EXTERNAL</auth>
+<servicedir>{root}/services</servicedir>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
+</busconfig>""")
+        bus = subprocess.Popen(["dbus-daemon", f"--config-file={bus_config}", "--nofork", "--nopidfile"],
+                               stdout=log, stderr=log)
         wait_for((root / "bus").exists)
         ri3 = start_ri3(args.ri3.resolve(), root, bus=bus_address)
         desktop, modules = Desktop(root, log), []
         try:
             os.environ["PULSE_SERVER"] = audio
-            portal = start_portal(desktop, root, args.ri3_source, args.binary.resolve())
+            install_portal(root, args.ri3_source, args.binary.resolve())
             # Separate sinks prevent feedback tones from becoming microphone input.
             sinks = [f"ttser_ri3_{os.getpid()}_{name}" for name in ("input", "output")]
             for sink in sinks:
@@ -123,8 +147,8 @@ def main():
             assert log_text.count("Hotkey Start:") == log_text.count("Hotkey Stop:") == 6
             print("PASS: consecutive holds", flush=True)
 
-            stop_process(portal)
-            start_portal(desktop, root, args.ri3_source, args.binary.resolve())
+            # As `systemctl --user restart xdg-desktop-portal` does: ttser's next call starts it again.
+            os.kill(portal_pid(), signal.SIGTERM)
             wait_for(lambda: daemon_log.read_text().count("Hotkey ready: Scroll Lock") == 2, timeout=10)
             hold(seconds=0.3)
             print("PASS: a restarted portal keeps the key", flush=True)
@@ -139,6 +163,9 @@ def main():
             raise
         finally:
             desktop.stop()
+            # D-Bus started it, so it would outlive the bus.
+            if (pid := portal_pid()) is not None:
+                os.kill(pid, signal.SIGTERM)
             for module in reversed(modules):
                 command("pactl", "unload-module", module)
             stop_process(ri3)
