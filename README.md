@@ -5,8 +5,8 @@ the transcript in a small window. Edit it and press Enter to paste at the previo
 cursor; Shift+Enter adds a line break. Changed approvals are saved locally as
 correction feedback in the recording’s `record.yaml` when history is enabled. Audio and speech recognition stay on your computer.
 
-The MVP supports Linux/X11 with a CLI and local Whisper inference, optionally
-accelerated through Vulkan. Recording and transcription use in-memory buffers.
+The MVP supports Linux with X11 (i3) or the ri3 Wayland compositor, a CLI and
+local Whisper inference, optionally accelerated through Vulkan. Recording and transcription use in-memory buffers.
 The workspace separates the dictation core from desktop integration so native
 macOS and Windows adapters can be added later.
 

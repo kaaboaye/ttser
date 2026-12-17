@@ -63,6 +63,9 @@ def clipboard_observer(root):
 def main():
     # Refuse a user's desktop; this test intentionally owns the entire X server.
     assert os.environ.get("TTSER_ISOLATED_X11") == "1", "Set TTSER_ISOLATED_X11=1 only under xvfb-run"
+    # The X server is the only desktop here, even when started from a Wayland session.
+    os.environ.pop("WAYLAND_DISPLAY", None)
+    os.environ["XDG_SESSION_TYPE"] = "x11"
     parent = REPO / "target/desktop-tests"
     parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="review-", dir=parent) as directory:

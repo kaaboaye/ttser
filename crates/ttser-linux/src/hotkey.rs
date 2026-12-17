@@ -1,27 +1,45 @@
-use anyhow::{Context, Result, ensure};
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    thread,
-    time::Duration,
-};
-use ttser_core::runtime::{Command, Controller};
-use x11rb::{
-    connection::Connection,
-    protocol::{
-        Event,
-        xkb::{self, ConnectionExt as _, PerClientFlag},
-        xproto::{ConnectionExt as _, GrabMode, ModMask},
-    },
-    rust_connection::RustConnection,
-};
+use crate::{desktop::Session, wayland, x11};
+use anyhow::{Result, ensure};
+use std::sync::atomic::AtomicBool;
+use ttser_core::runtime::Command;
 
-pub struct Hotkey {
-    connection: RustConnection,
-    keycode: u8,
+/// Scroll Lock on the usual X11 keymap.
+const DEFAULT_KEYCODE: u8 = 78;
+
+/// The push-to-talk key, taken from the desktop for as long as this lives.
+pub enum Hotkey {
+    X11(x11::hotkey::Hotkey),
+    Wayland(wayland::shortcut::Shortcut),
+}
+
+impl Hotkey {
+    pub fn new(session: Session, keycode: Option<u8>) -> Result<Self> {
+        match session {
+            Session::X11 => {
+                x11::hotkey::Hotkey::new(keycode.unwrap_or(DEFAULT_KEYCODE)).map(Self::X11)
+            }
+            Session::Wayland => {
+                ensure!(
+                    keycode.is_none(),
+                    "--hotkey-keycode works on X11 only; on Wayland the desktop assigns the key"
+                );
+                wayland::shortcut::Shortcut::new().map(Self::Wayland)
+            }
+        }
+    }
+
+    /// Submits Start and Stop in the order of the key events, from a single consumer, even
+    /// when microphone startup or the response to a command is delayed.
+    pub fn listen(self, submit: impl FnMut(Command), shutdown: &AtomicBool) -> Result<()> {
+        match self {
+            Self::X11(hotkey) => hotkey.listen(submit, shutdown),
+            Self::Wayland(shortcut) => shortcut.listen(submit, shutdown),
+        }
+    }
 }
 
 #[derive(Default)]
-struct KeyState {
+pub(crate) struct KeyState {
     held: bool,
     repeats: u32,
 }
@@ -42,79 +60,15 @@ impl KeyState {
             Some(Command::Stop)
         }
     }
-}
 
-impl Hotkey {
-    pub fn new(keycode: u8) -> Result<Self> {
-        let (connection, screen) = x11rb::connect(None).context("Connecting X11 hotkey")?;
-        let setup = connection.setup();
-        ensure!(
-            (setup.min_keycode..=setup.max_keycode).contains(&keycode),
-            "Hotkey keycode is outside the X11 keymap"
-        );
-        ensure!(
-            connection.xkb_use_extension(1, 0)?.reply()?.supported,
-            "XKB is required for push-to-talk"
-        );
-        // Synthetic auto-repeat releases must never end a physical key hold.
-        let flags = connection
-            .xkb_per_client_flags(
-                xkb::ID::USE_CORE_KBD.into(),
-                PerClientFlag::DETECTABLE_AUTO_REPEAT,
-                PerClientFlag::DETECTABLE_AUTO_REPEAT,
-                xkb::BoolCtrl::default(),
-                xkb::BoolCtrl::default(),
-                xkb::BoolCtrl::default(),
-            )?
-            .reply()?;
-        ensure!(
-            flags.value.contains(PerClientFlag::DETECTABLE_AUTO_REPEAT),
-            "X11 does not support detectable auto-repeat"
-        );
-        connection
-            .grab_key(
-                false,
-                setup.roots[screen].root,
-                ModMask::ANY,
-                keycode,
-                GrabMode::ASYNC,
-                GrabMode::ASYNC,
-            )?
-            .check()
-            .context("Grabbing push-to-talk key; remove its i3 start/stop bindings first")?;
-        connection.flush()?;
-        eprintln!("Hotkey ready: keycode={keycode}; native X11 press/release handling");
-        Ok(Self {
-            connection,
-            keycode,
-        })
-    }
-
-    pub fn listen(self, controller: Controller, shutdown: &AtomicBool) -> Result<()> {
-        let mut key = KeyState::default();
-        while !shutdown.load(Ordering::Relaxed) {
-            let Some(event) = self.connection.poll_for_event()? else {
-                thread::sleep(Duration::from_millis(10));
-                continue;
-            };
-            let (pressed, time) = match event {
-                Event::KeyPress(event) if event.detail == self.keycode => (true, event.time),
-                Event::KeyRelease(event) if event.detail == self.keycode => (false, event.time),
-                _ => continue,
-            };
-            if let Some(command) = key.update(pressed) {
-                eprintln!(
-                    "Hotkey {command:?}: keycode={}, x11_time={time}, repeats={}",
-                    self.keycode, key.repeats
-                );
-                // A single event consumer preserves press/release order even when
-                // microphone startup or the controller response is delayed.
-                if let Err(error) = controller.request(command) {
-                    eprintln!("Hotkey command failed: {command:?}: {error:#}");
-                }
-            }
-        }
-        Ok(())
+    pub(crate) fn report(
+        &mut self,
+        pressed: bool,
+        details: impl FnOnce(u32) -> String,
+    ) -> Option<Command> {
+        let command = self.update(pressed)?;
+        eprintln!("Hotkey {command:?}: {}", details(self.repeats));
+        Some(command)
     }
 }
 
@@ -135,5 +89,11 @@ mod tests {
             assert_eq!(key.repeats, 100);
             assert!(key.update(false).is_none());
         }
+    }
+
+    #[test]
+    fn wayland_rejects_an_x11_keycode_instead_of_ignoring_it() {
+        let error = Hotkey::new(Session::Wayland, Some(96)).err().unwrap();
+        assert!(error.to_string().contains("X11 only"));
     }
 }

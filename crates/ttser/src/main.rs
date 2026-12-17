@@ -30,9 +30,9 @@ enum Command {
         /// Stop and discard recordings longer than this many seconds.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=3600))]
         max_seconds: Option<u32>,
-        /// Handle this X11 key directly for ordered push-to-talk (Scroll Lock is usually 78).
-        #[arg(long, default_value_t = 78, value_parser = clap::value_parser!(u8).range(8..))]
-        hotkey_keycode: u8,
+        /// Push-to-talk key on X11 [default: 78, usually Scroll Lock]. On Wayland the desktop assigns it.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(8..))]
+        hotkey_keycode: Option<u8>,
         /// Disable the global hotkey when using programmatic control only.
         #[arg(long, conflicts_with = "hotkey_keycode")]
         no_hotkey: bool,
@@ -117,12 +117,16 @@ fn main() -> Result<()> {
             return daemon::serve(
                 ipc::socket_path(cli.socket.or(config.socket.clone()))?,
                 config,
-                (!no_hotkey).then_some(hotkey_keycode),
+                match (no_hotkey, hotkey_keycode) {
+                    (true, _) => daemon::HotkeyChoice::Disabled,
+                    (false, Some(keycode)) => daemon::HotkeyChoice::X11Keycode(keycode),
+                    (false, None) => daemon::HotkeyChoice::Default,
+                },
             );
             #[cfg(not(target_os = "linux"))]
             {
                 let _ = (hotkey_keycode, no_hotkey);
-                anyhow::bail!("Desktop dictation is currently implemented for Linux/X11 only")
+                anyhow::bail!("Desktop dictation is currently implemented for Linux only")
             }
         }
         Command::Devices => audio::list_devices(),
@@ -138,7 +142,7 @@ fn main() -> Result<()> {
             #[cfg(not(target_os = "linux"))]
             {
                 let _ = command;
-                anyhow::bail!("Desktop dictation is currently implemented for Linux/X11 only");
+                anyhow::bail!("Desktop dictation is currently implemented for Linux only");
             }
             #[cfg(target_os = "linux")]
             {
@@ -166,11 +170,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn serve_defaults_to_scroll_lock_and_allows_override_or_disabling() {
+    fn serve_leaves_the_key_to_the_desktop_unless_overridden_or_disabled() {
         for (args, expected) in [
-            (vec!["ttser", "serve"], Some(78)),
-            (vec!["ttser", "serve", "--hotkey-keycode", "96"], Some(96)),
-            (vec!["ttser", "serve", "--no-hotkey"], None),
+            (vec!["ttser", "serve"], (false, None)),
+            (
+                vec!["ttser", "serve", "--hotkey-keycode", "96"],
+                (false, Some(96)),
+            ),
+            (vec!["ttser", "serve", "--no-hotkey"], (true, None)),
         ] {
             let Command::Serve {
                 hotkey_keycode,
@@ -180,7 +187,7 @@ mod tests {
             else {
                 panic!();
             };
-            assert_eq!((!no_hotkey).then_some(hotkey_keycode), expected);
+            assert_eq!((no_hotkey, hotkey_keycode), expected);
         }
         assert!(
             Cli::try_parse_from(["ttser", "serve", "--no-hotkey", "--hotkey-keycode", "78"])

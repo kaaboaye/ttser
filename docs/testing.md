@@ -13,8 +13,14 @@ directory or its history entries. Keep private transcripts out of version contro
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
-xvfb-run -a -s "-noreset" cargo test -p ttser-linux desktop_paste::tests --locked -- --ignored --test-threads=1
+xvfb-run -a -s "-noreset" cargo test -p ttser-linux x11::paste::tests --locked -- --ignored --test-threads=1
+dbus-run-session -- cargo test -p ttser-linux wayland::shortcut::tests --locked -- --ignored --test-threads=1
 ```
+
+The second command runs the GlobalShortcuts client against a fake portal on a
+private session bus: press/release order, other shortcuts, a refused or failed
+request, a desktop without the interface, and a portal restart while the key is
+held.
 
 Core tests do not require a model, microphone or display. Desktop integration
 requires a live X11 session. The `insert_text` example reads UTF-8 text from stdin
@@ -125,6 +131,42 @@ Copying inside the editor must leave the clipboard usable after the dialog close
 It also checks that holding Enter does not paste until release and that the
 receiving field never gets an Enter key. Core tests cover exact feedback matching,
 private persistence, disabled collection, write errors and paste failures.
+
+## Isolated ri3 integration
+
+These start their own headless ri3 with a private runtime directory, so they
+neither see nor change the user's desktop, clipboard or settings. They need a
+ri3 build (`cargo build --workspace --bins` in its repository), `foot`,
+`wl-clipboard`, `xclip`, Xwayland, PyGObject/GTK 3, and for the browser part
+`chromium` with a matching `chromedriver`:
+
+```sh
+cargo build -p ttser-linux --examples --locked
+python3 tests/desktop/ri3.py --ri3 /path/to/ri3/target/debug
+```
+
+Seven parts run in parallel, each on its own ri3: foot, Chromium, and GTK fields
+on Wayland and on X11, the terminal and fields also with
+`primary_selection disabled`. They cover the floating dialog and its size, the
+choice between commit and paste, bracketed terminal pastes, Enter release,
+Unicode, multi-line and long text, cancellation, closing, shutdown, a closed
+destination, copying inside the editor, a slow destination, a clipboard
+manager, empty, image and X11-owned clipboards, and that the user's keyboard
+works afterwards.
+
+The whole dictation path through ri3's real portal:
+
+```sh
+cargo build --locked
+python3 tests/desktop/ri3_dictation.py --ri3 /path/to/ri3/target/debug \
+  --ri3-source /path/to/ri3 --wav /path/to/jfk.wav
+```
+
+It answers ri3's question for the key, holds Scroll Lock while a temporary null
+sink plays the recording, approves the transcript into a GTK field, checks
+consecutive holds and a portal restart, and shuts the daemon down. It needs
+`xdg-desktop-portal`, `dbus-daemon`, `pactl`, `paplay` and the local model,
+which it uses with the default (Vulkan) settings.
 
 ## Live X11 integration tests
 

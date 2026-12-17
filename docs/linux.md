@@ -1,7 +1,7 @@
 # Linux desktop integration
 
-The setup below is for Linux/X11 with i3, systemd user services, and PipeWire
-with WirePlumber. See [build prerequisites and configuration](usage.md) first,
+The setup below is for Linux with systemd user services and PipeWire with
+WirePlumber, on X11 with i3 or on Wayland with [ri3](#ri3-wayland). See [build prerequisites and configuration](usage.md) first,
 including GTK 4, the local model, and `~/.config/ttser/config.yaml`.
 The X11 server must provide XTEST for paste keystrokes and X-Resource for
 identifying the destination's clipboard requests.
@@ -10,7 +10,14 @@ Install the binary from the repository root:
 
 ```sh
 cargo install --path crates/ttser --root ~/.local --locked
+mkdir -p ~/.local/share/applications
+sed "s|^Exec=ttser|Exec=$HOME/.local/bin/ttser|" contrib/io.github.kaaboaye.ttser.desktop \
+  > ~/.local/share/applications/io.github.kaaboaye.ttser.desktop
 ```
+
+The desktop file is what the desktop portal knows ttser by on ri3; it does not
+appear in launchers. The portal ignores desktop files whose program is not in
+its own `PATH`, which lacks `~/.local/bin`, hence the full path.
 
 ## Supervised startup
 
@@ -159,9 +166,63 @@ restore still prevents insertion, leaving the clipboard unchanged.
 Use `systemctl --user stop ttser.service` to stop dictation. To disable startup
 at future logins too, remove the dictation `exec` line from the i3 configuration.
 
+## ri3 (Wayland)
+
+The same service and `exec` line work on [ri3](https://github.com/kaaboaye/ri3),
+which reads the i3 configuration. ri3 gives its services `WAYLAND_DISPLAY` and
+`I3SOCK`, and ttser uses Wayland whenever `WAYLAND_DISPLAY` is set. Xwayland's
+`DISPLAY` is ignored then: it reaches only X11 applications.
+
+ttser needs these parts of ri3: i3's IPC, `zwp_input_method_manager_v2`,
+`zwp_virtual_keyboard_manager_v1`, `ext_data_control_manager_v1`, and the
+GlobalShortcuts interface of its desktop portal. A missing one stops the daemon at
+startup and names it in the journal, before the model is loaded; the service
+retries every five seconds. Install ri3's portal files as its
+`docs/running.md` describes; for GlobalShortcuts they have to list that
+interface.
+
+### Push-to-talk key
+
+The first start asks for Scroll Lock through the portal, and ri3 shows the
+question: Enter allows it, Space picks another key. ri3 remembers the answer.
+Alternatively a line in the ri3 configuration assigns a key without asking:
+
+```i3
+bindsym Scroll_Lock global io.github.kaaboaye.ttser push-to-talk
+```
+
+`ri3-msg -t shortcuts` lists and changes the assignment. Remove the old
+`bindsym` lines for `ttser start`/`stop` and `--hotkey-keycode`, which is for
+X11 only. The journal shows `Hotkey ready: Scroll Lock; assigned by the desktop`.
+Refusing the question leaves the daemon running without a key until it is
+allowed and the service restarted. If the portal restarts, ttser treats a held
+key as released and asks again; ri3 answers without a question.
+
+### Inserting text
+
+The review window floats because of its fixed size, and ttser returns the
+focus to the window that had it before through i3's IPC. If that window was
+closed, insertion fails. To choose a method, ttser connects as an input method
+for up to half a second and learns whether the focused field is a terminal:
+
+| destination | method | clipboard |
+| --- | --- | --- |
+| text field, single line up to 4000 bytes without control characters | committed by the input method, like typed text | unchanged |
+| terminal (`foot`, VTE, …) | Ctrl+Shift+V, so the terminal brackets the paste and runs no line | borrowed |
+| other text field with line breaks, longer text, X11 applications and windows that do not report a field | Shift+Insert | borrowed |
+
+The journal shows the choice as `Inserting dictation: field=..., method=...`.
+A borrowed clipboard holds the dictation until the destination has read it,
+then gets every format it had back. A clipboard manager reading the new
+selection right away does not count as the destination. While fcitx5 or
+another input method runs, the field is unknown and Shift+Insert is used. X11
+applications whose Shift+Insert pastes the primary selection, like xterm, do
+not get the text when ri3's `primary_selection` is disabled.
+
 ## Transcript review
 
 The transcript review dialog floats automatically in i3 via its dialog and
-transient-window hints; no extra binding or floating rule is needed. It requires
+transient-window hints, and in ri3 because of its fixed size; no extra binding
+or floating rule is needed. On ri3 its `app_id` is `io.github.kaaboaye.ttser`. It requires
 GTK 4. Enter pastes, Shift+Enter adds a newline, and Escape
 cancels. See [review and feedback settings](usage.md#review-and-correction-feedback).

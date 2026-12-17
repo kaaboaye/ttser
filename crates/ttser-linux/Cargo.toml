@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Linux/X11 desktop integration and daemon for ttser"
+description = "Linux desktop integration (X11 and ri3) and daemon for ttser"
 
 [features]
 default = []
@@ -15,10 +15,19 @@ anyhow.workspace = true
 arboard.workspace = true
 ctrlc.workspace = true
 fs2.workspace = true
+futures-lite.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-misc.workspace = true
 x11rb.workspace = true
+zbus.workspace = true
 ttser-core = { path = "../ttser-core" }
 gtk4 = "0.10"
 gdk4-x11 = "0.10"
 
 [dev-dependencies]
 tempfile.workspace = true
+zbus = { workspace = true, features = ["service"] }

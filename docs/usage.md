@@ -2,8 +2,9 @@
 
 ## Build
 
-Requires Rust 1.88 or newer, a C/C++ toolchain, CMake, Clang/libclang, pkg-config,
-ALSA development files, and X11 with the XTEST extension. The default build also
+Requires Rust 1.89 or newer, a C/C++ toolchain, CMake, Clang/libclang, pkg-config
+and ALSA development files. At runtime it needs X11 with the XTEST extension or
+[ri3](linux.md#ri3-wayland). The default build also
 requires Vulkan headers/loader and `glslc` (shaderc). The review window is
 implemented in Rust using GTK 4 (`gtk4` on Arch/Manjaro; `libgtk-4-dev` for
 building and `libgtk-4-1` at runtime on Debian/Ubuntu). Python is only used by
@@ -119,7 +120,7 @@ Existing files remain until you delete them.
 
 ## Review and correction feedback
 
-Every nonempty live transcript opens a small floating GTK dialog in i3. Edit the
+Every nonempty live transcript opens a small floating GTK dialog. Edit the
 text, then press **Enter** (or click **Wklej**) to paste it into the field that
 was focused before the dialog opened. **Shift+Enter** inserts a newline.
 **Escape** or closing the dialog discards the pending paste. Enter is consumed
@@ -144,7 +145,7 @@ automatically. Write errors are reported on stderr without blocking the paste.
 
 ## Run
 
-For automatic startup in i3 with audio startup ordering and recovery after
+For automatic startup in i3 or ri3 with audio startup ordering and recovery after
 failures, follow [Linux desktop integration](linux.md). The commands below run
 the daemon manually; stop the desktop service before starting a manual daemon
 on the same socket.
@@ -154,8 +155,10 @@ on the same socket.
 ./target/release/ttser serve
 ```
 
-`serve` handles Scroll Lock (X11 keycode 78) by default. Use `--hotkey-keycode`
-to select another key or `--no-hotkey` for programmatic control only.
+On X11 `serve` handles Scroll Lock (keycode 78) by default; `--hotkey-keycode`
+selects another key. On ri3 the desktop assigns the key, proposed as Scroll Lock
+(see [Linux desktop integration](linux.md#push-to-talk-key)). `--no-hotkey`
+disables it for programmatic control only.
 
 Keep `serve` running. It loads the model once, opens the control socket, and logs
 `Ready for dictation`. From another process:
@@ -191,7 +194,8 @@ To transcribe a WAV to stdout without microphone or desktop interaction:
   and removes one trailing period. No Enter is sent. Blank output is ignored.
 - X11 insertion writes the approved text to both CLIPBOARD and PRIMARY and emits
   Shift+Insert after restoring the field focused before review.
-  There is no per-application detection. Physically held modifiers are given up
+  There is no per-application detection. On ri3 the method depends on the field;
+  see [inserting text on ri3](linux.md#inserting-text). Physically held modifiers are given up
   to a second to be released instead of being forcibly released.
 - Previous clipboard contents are restored after the text transfer is acknowledged
   and clipboard requests have settled for `paste_delay_ms`. Delayed readers get

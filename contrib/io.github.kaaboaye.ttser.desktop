@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=ttser
+Comment=Local push-to-talk dictation
+Comment[pl]=Lokalne dyktowanie na klawisz
+Exec=ttser serve
+NoDisplay=true

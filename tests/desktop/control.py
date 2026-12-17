@@ -18,6 +18,9 @@ def main():
     args = parser.parse_args()
     assert os.environ.get("TTSER_ISOLATED_X11") == "1", "Run only under xvfb-run"
     assert args.model.is_file() and args.binary.is_file()
+    # The X server is the only desktop here, even when started from a Wayland session.
+    os.environ.pop("WAYLAND_DISPLAY", None)
+    os.environ["XDG_SESSION_TYPE"] = "x11"
     parent = REPO / "target/desktop-tests"
     parent.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="control-", dir=parent))

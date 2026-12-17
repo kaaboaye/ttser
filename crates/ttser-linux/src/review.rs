@@ -1,3 +1,4 @@
+use crate::APP_ID;
 use anyhow::{Context, Result, ensure};
 use gtk4::{gdk, glib, prelude::*};
 use std::{
@@ -9,17 +10,23 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use x11rb::{
-    CURRENT_TIME,
-    connection::Connection,
-    protocol::xproto::{
-        AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, InputFocus, PropMode,
-    },
-    rust_connection::RustConnection,
+    protocol::xproto::{AtomEnum, ConnectionExt, PropMode},
     wrapper::ConnectionExt as _,
 };
+
+/// The window the dictation goes to, as far as the dialog can refer to it.
+#[derive(Clone, Copy)]
+pub(crate) enum Parent {
+    X11(u32),
+    /// Wayland clients cannot name windows of other clients.
+    Wayland,
+}
+
+const WIDTH: i32 = 620;
+const HEIGHT: i32 = 240;
 
 struct Dialog(gtk4::Window);
 
@@ -31,7 +38,7 @@ impl Drop for Dialog {
 
 struct Request {
     text: String,
-    target: u32,
+    parent: Parent,
     cancelled: Arc<AtomicBool>,
     reply: Sender<Result<Option<String>>>,
 }
@@ -50,7 +57,7 @@ fn run_editor(input: Receiver<Request>) {
     loop {
         match input.recv_timeout(Duration::from_millis(10)) {
             Ok(request) => {
-                let result = show(&request.text, request.target, &request.cancelled);
+                let result = show(&request.text, request.parent, &request.cancelled);
                 let _ = request.reply.send(result);
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -68,21 +75,16 @@ fn run_editor(input: Receiver<Request>) {
     }
 }
 
-pub(crate) fn review(
-    connection: &RustConnection,
-    text: &str,
-    cancelled: &AtomicBool,
-) -> Result<Option<(String, Destination)>> {
+pub(crate) fn review(text: &str, parent: Parent, cancelled: &AtomicBool) -> Result<Option<String>> {
     if cancelled.load(Ordering::Relaxed) {
         return Ok(None);
     }
-    let destination = Destination::capture(connection)?;
     let dismiss = Arc::new(AtomicBool::new(false));
     let (reply, response) = mpsc::channel();
     editor()
         .send(Request {
             text: text.to_owned(),
-            target: destination.target,
+            parent,
             cancelled: dismiss.clone(),
             reply,
         })
@@ -96,7 +98,7 @@ pub(crate) fn review(
                 if cancelled.load(Ordering::Relaxed) {
                     return Ok(None);
                 }
-                return Ok(result?.map(|text| (text, destination)));
+                return result;
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => anyhow::bail!("Transcript editor stopped"),
@@ -104,7 +106,7 @@ pub(crate) fn review(
     }
 }
 
-fn show(text: &str, target: u32, cancelled: &AtomicBool) -> Result<Option<String>> {
+fn show(text: &str, parent: Parent, cancelled: &AtomicBool) -> Result<Option<String>> {
     if cancelled.load(Ordering::Relaxed) {
         return Ok(None);
     }
@@ -113,14 +115,21 @@ fn show(text: &str, target: u32, cancelled: &AtomicBool) -> Result<Option<String
         "Transcript review must stay on the thread that initialized GTK"
     );
     if !gtk4::is_initialized() {
-        gdk::set_allowed_backends("x11");
-        gtk4::init().context("Opening transcript editor (requires an X11 display and GTK 4)")?;
+        match parent {
+            Parent::X11(_) => gdk::set_allowed_backends("x11"),
+            Parent::Wayland => {
+                gdk::set_allowed_backends("wayland");
+                // GDK takes the app_id that window manager rules match from here.
+                glib::set_prgname(Some(APP_ID));
+            }
+        }
+        gtk4::init().context("Opening transcript editor (requires a display and GTK 4)")?;
     }
     let dialog = Dialog(
         gtk4::Window::builder()
             .title("ttser — popraw transkrypcję")
-            .default_width(620)
-            .default_height(240)
+            .default_width(WIDTH)
+            .default_height(HEIGHT)
             .modal(true)
             .build(),
     );
@@ -219,6 +228,34 @@ fn show(text: &str, target: u32, cancelled: &AtomicBool) -> Result<Option<String
         }
     });
     window.add_controller(keys);
+    match parent {
+        Parent::X11(target) => mark_as_x11_dialog(window, target)?,
+        Parent::Wayland => {
+            // Without a parent, a fixed size is what makes i3-like window managers float it.
+            window.set_size_request(WIDTH, HEIGHT);
+            window.set_resizable(false);
+        }
+    }
+    window.present();
+    editor.grab_focus();
+
+    let context = glib::MainContext::default();
+    loop {
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        if let Some(result) = result.borrow_mut().take() {
+            return Ok(result);
+        }
+        // Nonblocking iterations let shutdown interrupt review without a GTK callback
+        // retaining the caller's cancellation flag beyond this invocation.
+        if !context.iteration(false) {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn mark_as_x11_dialog(window: &gtk4::Window, target: u32) -> Result<()> {
     WidgetExt::realize(window);
     let surface = window
         .surface()
@@ -254,103 +291,5 @@ fn show(text: &str, target: u32, cancelled: &AtomicBool) -> Result<Option<String
             &[dialog_type],
         )?
         .check()?;
-    window.present();
-    editor.grab_focus();
-
-    let context = glib::MainContext::default();
-    loop {
-        if cancelled.load(Ordering::Relaxed) {
-            return Ok(None);
-        }
-        if let Some(result) = result.borrow_mut().take() {
-            return Ok(result);
-        }
-        // Nonblocking iterations let shutdown interrupt review without a GTK callback
-        // retaining the caller's cancellation flag beyond this invocation.
-        if !context.iteration(false) {
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-}
-
-pub(crate) struct Destination {
-    focus: u32,
-    root: u32,
-    active_atom: u32,
-    target: u32,
-}
-
-impl Destination {
-    fn capture(connection: &RustConnection) -> Result<Self> {
-        let focus = connection.get_input_focus()?.reply()?.focus;
-        ensure!(
-            focus > 1,
-            "Focus a destination field before reviewing dictation"
-        );
-        let root = connection.query_tree(focus)?.reply()?.root;
-        let active_atom = connection
-            .intern_atom(false, b"_NET_ACTIVE_WINDOW")?
-            .reply()?
-            .atom;
-        let active = || -> Result<u32> {
-            connection
-                .get_property(false, root, active_atom, AtomEnum::WINDOW, 0, 1)?
-                .reply()?
-                .value32()
-                .and_then(|mut values| values.next())
-                .filter(|window| *window > 1)
-                .context("Window manager did not report an active destination")
-        };
-        let target = active()?;
-        Ok(Self {
-            focus,
-            root,
-            active_atom,
-            target,
-        })
-    }
-
-    pub(crate) fn restore(self, connection: &RustConnection) -> Result<()> {
-        let Self {
-            focus,
-            root,
-            active_atom,
-            target,
-        } = self;
-        connection
-            .get_window_attributes(target)?
-            .reply()
-            .context("Dictation destination was closed")?;
-        connection
-            .send_event(
-                false,
-                root,
-                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-                ClientMessageEvent::new(32, target, active_atom, [2, CURRENT_TIME, 0, 0, 0]),
-            )?
-            .check()?;
-        connection.flush()?;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while connection
-            .get_property(false, root, active_atom, AtomEnum::WINDOW, 0, 1)?
-            .reply()?
-            .value32()
-            .and_then(|mut values| values.next())
-            != Some(target)
-        {
-            ensure!(
-                Instant::now() < deadline,
-                "Could not restore dictation destination"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-        connection
-            .set_input_focus(InputFocus::PARENT, focus, CURRENT_TIME)?
-            .check()?;
-        ensure!(
-            connection.get_input_focus()?.reply()?.focus == focus,
-            "Dictation destination did not regain focus"
-        );
-        Ok(())
-    }
+    Ok(())
 }

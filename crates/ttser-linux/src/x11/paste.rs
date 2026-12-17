@@ -179,7 +179,7 @@ impl<'a> Paste<'a> {
         ]
         .contains(&event.target)
         {
-            let data = if event.target == AtomEnum::STRING.into() {
+            let data = if event.target == u32::from(AtomEnum::STRING) {
                 text.chars()
                     .map(|c| u8::try_from(c as u32).unwrap_or(b'?'))
                     .collect()
@@ -342,5 +342,5 @@ impl Drop for Paste<'_> {
 }
 
 #[cfg(test)]
-#[path = "desktop_paste_tests.rs"]
+#[path = "paste_tests.rs"]
 mod tests;

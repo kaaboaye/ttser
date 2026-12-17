@@ -1,4 +1,8 @@
-use crate::{desktop::X11TextOutput, hotkey::Hotkey, ipc};
+use crate::{
+    desktop::{DesktopOutput, Session},
+    hotkey::Hotkey,
+    ipc,
+};
 use anyhow::{Context, Result};
 use std::{
     path::PathBuf,
@@ -14,10 +18,22 @@ use ttser_core::{
     runtime::{self, Command, Controller},
 };
 
-pub fn serve(path: PathBuf, config: Config, hotkey_keycode: Option<u8>) -> Result<()> {
+/// Which key is push-to-talk.
+pub enum HotkeyChoice {
+    Default,
+    X11Keycode(u8),
+    Disabled,
+}
+
+pub fn serve(path: PathBuf, config: Config, hotkey: HotkeyChoice) -> Result<()> {
     let server = ipc::Server::bind(path.clone())?;
-    let output = X11TextOutput::new(Duration::from_millis(config.paste_delay_ms))?;
-    let hotkey = hotkey_keycode.map(Hotkey::new).transpose()?;
+    let session = Session::current();
+    let output = DesktopOutput::new(session, Duration::from_millis(config.paste_delay_ms))?;
+    let hotkey = match hotkey {
+        HotkeyChoice::Default => Some(Hotkey::new(session, None)?),
+        HotkeyChoice::X11Keycode(keycode) => Some(Hotkey::new(session, Some(keycode))?),
+        HotkeyChoice::Disabled => None,
+    };
     let shutdown = Arc::new(AtomicBool::new(false));
     let signal = shutdown.clone();
     ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
@@ -26,7 +42,12 @@ pub fn serve(path: PathBuf, config: Config, hotkey_keycode: Option<u8>) -> Resul
         let controller = control.clone();
         let stopped = shutdown.clone();
         thread::spawn(move || {
-            let result = hotkey.listen(controller, &stopped);
+            let submit = |command| {
+                if let Err(error) = controller.request(command) {
+                    eprintln!("Hotkey command failed: {command:?}: {error:#}");
+                }
+            };
+            let result = hotkey.listen(submit, &stopped);
             if let Err(error) = &result {
                 eprintln!("Hotkey listener failed: {error:#}");
                 stopped.store(true, Ordering::Relaxed);

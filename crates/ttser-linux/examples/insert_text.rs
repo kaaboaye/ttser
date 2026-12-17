@@ -5,12 +5,12 @@ use std::{
     time::Duration,
 };
 use ttser_core::TextOutput;
-use ttser_linux::desktop::X11TextOutput;
+use ttser_linux::desktop::{DesktopOutput, Session};
 
 fn main() -> Result<()> {
     let mut text = String::new();
     io::stdin().read_to_string(&mut text)?;
-    let mut output = X11TextOutput::new(Duration::from_millis(300))?;
+    let mut output = DesktopOutput::new(Session::current(), Duration::from_millis(300))?;
     let started = std::time::Instant::now();
     output.insert(&text)?;
     println!(

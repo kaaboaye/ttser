@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 use ttser_core::{TextOutput, TranscriptReview};
-use ttser_linux::desktop::X11TextOutput;
+use ttser_linux::desktop::{DesktopOutput, Session};
 
 fn main() -> Result<()> {
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -35,7 +35,7 @@ fn main() -> Result<()> {
             }
         }
     });
-    let output = X11TextOutput::new(Duration::from_millis(100))?;
+    let output = DesktopOutput::new(Session::current(), Duration::from_millis(100))?;
     // Match the daemon: construct the backend on the caller, then review on its worker.
     thread::spawn(move || run(output, input, cancelled))
         .join()
@@ -43,7 +43,7 @@ fn main() -> Result<()> {
 }
 
 fn run(
-    mut output: X11TextOutput,
+    mut output: DesktopOutput,
     input: mpsc::Receiver<Result<String>>,
     cancelled: Arc<AtomicBool>,
 ) -> Result<()> {
